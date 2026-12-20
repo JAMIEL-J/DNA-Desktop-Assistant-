@@ -40,6 +40,34 @@ class SubagentTask:
     future: Optional[Future] = None
 
 
+
+def _tool_to_orb_state(tool_name: str) -> tuple[str, str]:
+    """Map a tool name to a ThinkingOrb visual state and short pill status."""
+    name = (tool_name or "").strip().lower()
+    if any(k in name for k in ("search", "navigate", "snapshot", "fetch", "browse")):
+        return "searching", "Searching...."
+    if any(k in name for k in ("desktop_", "click", "drag", "type", "fill", "press", "hotkey")):
+        return "shaping", "Agent shaping..."
+    if any(k in name for k in ("spawn", "plan")):
+        return "planning", "Agent planning..."
+    if any(k in name for k in ("write", "edit", "create", "build", "code", "file")):
+        return "solving", "Solving...."
+    return "working", "Working...."
+
+
+def _push_orb_state(state: str, label: str = "") -> None:
+    try:
+        from core.session import update as session_update
+        session_update("assistant_state", state)
+    except Exception:
+        pass
+    try:
+        from ui.orb_overlay import push_orb_status
+        push_orb_status("SUBAGENT", label, "info")
+    except Exception:
+        pass
+
+
 def _truncate(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
     text = str(text or "")
     if len(text) <= limit:
@@ -165,6 +193,7 @@ class SubagentRunner:
         history: list[dict[str, str]] = [{"role": "user", "content": f"Goal: {task.goal}"}]
 
         try:
+            _push_orb_state("planning", "Agent planning...")
             for step in range(1, MAX_STEPS + 1):
                 if task.cancel_event.is_set():
                     task.status = "cancelled"
@@ -184,11 +213,14 @@ class SubagentRunner:
                     summary = parsed.get("summary") or raw
                     task.status = "completed"
                     task.result = _compact_summary(summary)
+                    _push_orb_state("composing", task.result)
                     return
 
                 if action == "tool":
                     tool_name = str(parsed.get("tool", "")).strip()
                     args = parsed.get("args") if isinstance(parsed.get("args"), dict) else {}
+                    orb_st, orb_lbl = _tool_to_orb_state(tool_name)
+                    _push_orb_state(orb_st, orb_lbl)
                     logger.info("[subagent:%s] step %d -> %s(%s)", task.task_id, step, tool_name, list(args.keys()))
                     tool_output = self._execute_tool(tool_name, args, tool_map)
                     history.append({"role": "assistant", "content": raw})

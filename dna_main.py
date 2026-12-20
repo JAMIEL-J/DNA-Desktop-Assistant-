@@ -1,5 +1,6 @@
 # 1. stdlib
 import logging
+import os
 import random
 import re
 import sys
@@ -93,6 +94,24 @@ def _looks_incomplete_command(text: str) -> bool:
         return True
 
     return False
+
+
+def _live_voice_thread() -> None:
+    """Run Gemini Live TEXT-mode voice loop + local Piper TTS in a background thread."""
+    import asyncio
+    from core.session import update as session_update
+    from pipeline.live_voice import LiveVoiceAssistant
+
+    assistant = LiveVoiceAssistant()
+    try:
+        logger.info('Starting Gemini Live voice backend (LiveVoiceAssistant)...')
+        session_update('assistant_state', 'listening')
+        asyncio.run(assistant.run())
+    except Exception as e:
+        logger.error('LiveVoiceAssistant stopped with error (%s); falling back to legacy loop.', e, exc_info=True)
+        _assistant_loop()
+    finally:
+        assistant.stop()
 
 
 def _assistant_loop() -> None:
@@ -350,8 +369,14 @@ def main():
     session_update('assistant_state', 'active')
     session_update('is_listening', True)
 
+    use_live = (
+        '--legacy' not in sys.argv
+        and os.getenv('DNA_USE_LIVE_VOICE', '1').strip().lower() not in ('0', 'false', 'no')
+    )
+    engine_target = _live_voice_thread if use_live else _assistant_loop
+    logger.info('Voice engine mode: %s', 'Gemini Live + Orb' if use_live else 'Legacy STT loop')
     engine_thread = threading.Thread(
-        target=_assistant_loop,
+        target=engine_target,
         name='DNAEngineThread',
         daemon=False,
     )

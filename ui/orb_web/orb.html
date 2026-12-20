@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>DNA Orb</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    user-select: none;
+    -webkit-user-select: none;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  .wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    width: 100%;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 5px 8px;
+    border-radius: 999px;
+    background: rgba(18, 18, 20, 0.90);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    transition: padding 180ms ease, border-color 180ms ease;
+    cursor: pointer;
+    max-width: 390px;
+  }
+  .pill.has-text {
+    padding: 5px 16px 5px 8px;
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+  canvas {
+    display: block;
+    flex-shrink: 0;
+  }
+  .tx {
+    display: none;
+    align-items: center;
+    min-width: 0;
+    max-width: 310px;
+  }
+  .pill.has-text .tx {
+    display: flex;
+  }
+  .text {
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 1.25;
+    color: rgba(242, 242, 246, 0.92);
+  }
+  /* Sweeping shimmer effect for active status labels */
+  .text.shimmer {
+    background: linear-gradient(
+      90deg,
+      rgba(155, 155, 165, 0.72) 0%,
+      rgba(255, 255, 255, 1.0) 45%,
+      rgba(155, 155, 165, 0.72) 90%
+    );
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: shimmerSweep 2.1s linear infinite;
+  }
+  @keyframes shimmerSweep {
+    0% { background-position: 140% 0; }
+    100% { background-position: -140% 0; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="pill" class="pill" title="Click to interrupt · Drag to move">
+    <canvas id="orb" width="84" height="84" style="width:42px;height:42px;"></canvas>
+    <div class="tx">
+      <span id="transcript" class="text"></span>
+    </div>
+  </div>
+</div>
+
+<script>
+// Standalone dotted-3D ThinkingOrb renderer matching libraries.dev/orbs aesthetic
+// Distinct geometry per state: solving (constellation), thinking (wave rings),
+// shaping (dotted triangle), searching (scan sphere), working (orbital cluster),
+// listening/composing/breathing.
+(function () {
+  const canvas = document.getElementById('orb');
+  const ctx = canvas.getContext('2d');
+  const pill = document.getElementById('pill');
+  const transcriptEl = document.getElementById('transcript');
+
+  let currentState = 'breathing';
+  let micLevel = 0;
+  let lastT = performance.now();
+  let t = 0;
+
+  const STATUS_TEXT = {
+    breathing: '',
+    listening: 'Agent listening...',
+    working: 'Working....',
+    searching: 'Searching....',
+    solving: 'Solving....',
+    thinking: 'Thinking....',
+    planning: 'Agent planning...',
+    connecting: 'Connecting...',
+    weaving: 'Thinking....',
+    composing: 'Speaking...',
+    shaping: 'Agent shaping...',
+  };
+
+  // Golden-angle Fibonacci sphere points
+  const N = 150;
+  const basePts = [];
+  const phi = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < N; i++) {
+    const y = 1 - (i / (N - 1)) * 2;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = phi * i;
+    basePts.push({ x: Math.cos(theta) * r, y, z: Math.sin(theta) * r, i });
+  }
+
+  // Sparse points for Solving constellation lines
+  const CONST_N = 28;
+  const constPts = [];
+  for (let i = 0; i < CONST_N; i++) {
+    const y = 1 - (i / (CONST_N - 1)) * 2;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = phi * i * 1.15;
+    constPts.push({ x: Math.cos(theta) * r, y, z: Math.sin(theta) * r, i });
+  }
+
+  // Dotted triangle points for Shaping
+  const triPts = [];
+  const rows = 9;
+  for (let r = 0; r < rows; r++) {
+    const f = r / (rows - 1);
+    const y = -0.82 + f * 1.56;
+    const halfW = f * 0.92;
+    const count = Math.max(1, r + 1);
+    for (let c = 0; c < count; c++) {
+      const x = count === 1 ? 0 : -halfW + (c / (count - 1)) * halfW * 2;
+      triPts.push({ x, y, edge: (c === 0 || c === count - 1 || r === rows - 1) });
+    }
+  }
+
+  function rotY(p, a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return { x: p.x * c + p.z * s, y: p.y, z: -p.x * s + p.z * c, i: p.i };
+  }
+  function rotX(p, a) {
+    const c = Math.cos(a), s = Math.sin(a);
+    return { x: p.x, y: p.y * c - p.z * s, z: p.y * s + p.z * c, i: p.i };
+  }
+
+  window.updateOrb = function (state, text, mic) {
+    const s = (state || 'breathing').toLowerCase();
+    currentState = Object.prototype.hasOwnProperty.call(STATUS_TEXT, s) ? s : 'breathing';
+    micLevel = Math.max(0, Math.min(1, Number(mic) || 0));
+
+    const provided = (text || '').trim();
+    const fallback = STATUS_TEXT[currentState] || '';
+    const display = provided || fallback;
+
+    transcriptEl.textContent = display;
+
+    const isStatusLabel = !provided || Object.values(STATUS_TEXT).includes(display);
+    if (isStatusLabel && display) {
+      transcriptEl.classList.add('shimmer');
+    } else {
+      transcriptEl.classList.remove('shimmer');
+    }
+
+    if (display && currentState !== 'breathing') {
+      pill.classList.add('has-text');
+    } else {
+      pill.classList.remove('has-text');
+    }
+  };
+
+  function drawSolving(cx, cy, R) {
+    const projected = [];
+    for (let k = 0; k < constPts.length; k++) {
+      let p = rotY(constPts[k], t * 0.72);
+      p = rotX(p, 0.35 + Math.sin(t * 0.4) * 0.12);
+      projected.push({ x: cx + p.x * R, y: cy + p.y * R, z: p.z });
+    }
+    // Draw subtle connecting constellation lines
+    ctx.lineWidth = 0.7;
+    for (let i = 0; i < projected.length; i++) {
+      for (let j = i + 1; j < projected.length; j++) {
+        const dx = projected[i].x - projected[j].x;
+        const dy = projected[i].y - projected[j].y;
+        const d = Math.hypot(dx, dy);
+        if (d < R * 0.78) {
+          const depth = ((projected[i].z + projected[j].z) * 0.25) + 0.5;
+          const alpha = (1 - d / (R * 0.78)) * 0.38 * depth;
+          ctx.strokeStyle = `rgba(235, 235, 245, ${alpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.moveTo(projected[i].x, projected[i].y);
+          ctx.lineTo(projected[j].x, projected[j].y);
+          ctx.stroke();
+        }
+      }
+    }
+    projected.sort((a, b) => a.z - b.z);
+    for (let i = 0; i < projected.length; i++) {
+      const pt = projected[i];
+      const depth = (pt.z + 1) * 0.5;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 0.85 + depth * 0.9, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(248, 248, 252, ${(0.28 + depth * 0.72).toFixed(3)})`;
+      ctx.fill();
+    }
+  }
+
+  function drawThinking(cx, cy, R) {
+    // Layered wave-ribbon ring sphere
+    const rings = 9;
+    for (let r = 0; r < rings; r++) {
+      const rf = (r / (rings - 1)) * 2 - 1;
+      const ringR = Math.sqrt(Math.max(0.05, 1 - rf * rf)) * R;
+      const segs = 26;
+      for (let s = 0; s < segs; s++) {
+        const ang = (s / segs) * Math.PI * 2 + t * 0.9 + rf * 1.1;
+        const wobble = Math.sin(ang * 2.0 - t * 2.8) * 1.8;
+        const x = cx + Math.cos(ang) * (ringR + wobble);
+        const y = cy + rf * R * 0.78 + Math.sin(ang) * 2.4;
+        const z = Math.sin(ang);
+        const depth = (z + 1) * 0.5;
+        ctx.beginPath();
+        ctx.arc(x, y, 0.55 + depth * 0.7, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(242, 242, 248, ${(0.18 + depth * 0.76).toFixed(3)})`;
+        ctx.fill();
+      }
+    }
+  }
+
+  function drawShaping(cx, cy, R) {
+    const pulse = 1 + 0.06 * Math.sin(t * 2.6);
+    for (let i = 0; i < triPts.length; i++) {
+      const p = triPts[i];
+      const wave = 0.5 + 0.5 * Math.sin(t * 3.0 - p.y * 3.5);
+      const x = cx + p.x * R * 0.95 * pulse;
+      const y = cy + p.y * R * 0.95 * pulse;
+      const alpha = p.edge ? (0.62 + 0.38 * wave) : (0.28 + 0.55 * wave);
+      const rad = p.edge ? 1.15 : 0.85;
+      ctx.beginPath();
+      ctx.arc(x, y, rad, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(246, 246, 250, ${alpha.toFixed(3)})`;
+      ctx.fill();
+    }
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastT) / 1000);
+    lastT = now;
+
+    const speed =
+      currentState === 'breathing' ? 0.55 :
+      currentState === 'listening' ? 1.1 + micLevel * 1.4 :
+      currentState === 'composing' ? 1.5 + micLevel * 1.2 :
+      currentState === 'searching' ? 1.35 :
+      1.15;
+    t += dt * speed;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const cssSize = 42;
+    if (canvas.width !== cssSize * dpr || canvas.height !== cssSize * dpr) {
+      canvas.width = cssSize * dpr;
+      canvas.height = cssSize * dpr;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssSize, cssSize);
+
+    const cx = cssSize / 2;
+    const cy = cssSize / 2;
+    const baseR = 14.0;
+    const breath = 1 + 0.05 * Math.sin(t * 2.0);
+    const R = (currentState === 'listening' || currentState === 'composing')
+      ? baseR * (breath + micLevel * 0.14)
+      : baseR * breath;
+
+    if (currentState === 'solving' || currentState === 'planning') {
+      drawSolving(cx, cy, R);
+      requestAnimationFrame(frame);
+      return;
+    }
+    if (currentState === 'thinking' || currentState === 'weaving') {
+      drawThinking(cx, cy, R);
+      requestAnimationFrame(frame);
+      return;
+    }
+    if (currentState === 'shaping') {
+      drawShaping(cx, cy, R);
+      requestAnimationFrame(frame);
+      return;
+    }
+
+    const rendered = [];
+    for (let k = 0; k < basePts.length; k++) {
+      let p = basePts[k];
+      let alphaBoost = 1;
+      let sizeBoost = 1;
+
+      if (currentState === 'searching') {
+        p = rotY(p, t * 0.78);
+        p = rotX(p, 0.25);
+        const scan = Math.cos(Math.atan2(p.z, p.x) - t * 2.8);
+        if (scan > 0.72) {
+          alphaBoost = 1.6;
+          sizeBoost = 1.5;
+        }
+      } else if (currentState === 'working') {
+        const band = Math.sin(p.y * 5 + t * 3.0);
+        p = rotY(p, t * 0.95 + band * 0.4);
+        p = rotX(p, 0.35);
+      } else if (currentState === 'listening') {
+        p = rotY(p, t * 0.45);
+        const wave = Math.sin(p.y * 6.0 - t * 4.5) * (0.07 + micLevel * 0.22);
+        p = { x: p.x * (1 + wave), y: p.y, z: p.z * (1 + wave), i: p.i };
+      } else if (currentState === 'composing') {
+        p = rotY(p, t * 0.7);
+        const wave = Math.sin(p.x * 5.0 + t * 5.2) * (0.09 + micLevel * 0.24);
+        p = { x: p.x, y: p.y * (1 + wave), z: p.z, i: p.i };
+      } else {
+        p = rotY(p, t * 0.32);
+        p = rotX(p, 0.22);
+      }
+
+      rendered.push({
+        x: cx + p.x * R,
+        y: cy + p.y * R,
+        z: p.z,
+        alphaBoost,
+        sizeBoost,
+      });
+    }
+
+    rendered.sort((a, b) => a.z - b.z);
+    for (let i = 0; i < rendered.length; i++) {
+      const pt = rendered[i];
+      const depth = (pt.z + 1) * 0.5;
+      const alpha = Math.min(1, (0.16 + depth * 0.78) * pt.alphaBoost);
+      const radius = (0.55 + depth * 0.85) * pt.sizeBoost;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(242, 242, 248, ${alpha.toFixed(3)})`;
+      ctx.fill();
+    }
+
+    requestAnimationFrame(frame);
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
