@@ -12,6 +12,7 @@ import { UniversalSearchModal } from './components/UniversalSearchModal';
 import { NewAgentModal } from './components/NewAgentModal';
 import { SwarmAvatarRosterModal } from './components/SwarmAvatarRosterModal';
 import { useWebSocket, WSMessage } from './utils/wsClient';
+import { TopVoiceOrb, OrbVoiceState } from './components/TopVoiceOrb';
 
 export default function App() {
   const [agents, setAgents] = useState<AgentProcess[]>(INITIAL_AGENTS);
@@ -57,12 +58,20 @@ export default function App() {
 
   // Spoken voice subtitles state
   const [subtitle, setSubtitle] = useState<{ text: string; type: 'stt' | 'tts'; timestamp: string } | null>(null);
+  const [orbState, setOrbState] = useState<OrbVoiceState>('breathing');
 
   // Real-time Python WebSocket Handler
   const handleWSMessage = useCallback((msg: WSMessage) => {
     const timeStr = new Date().toLocaleTimeString('en-US', { hour12: false });
     
-    if (msg.type === 'metrics' && msg.payload) {
+    if (msg.type === 'state' && msg.payload) {
+      const raw = String(msg.payload).toLowerCase();
+      if (raw === 'listening') setOrbState('listening');
+      else if (raw === 'processing') setOrbState('working');
+      else if (raw === 'speaking') setOrbState('composing');
+      else if (raw === 'searching') setOrbState('searching');
+      else setOrbState('breathing');
+    } else if (msg.type === 'metrics' && msg.payload) {
       setTelemetry((prev) => ({
         ...prev,
         cpuUsageTotal: msg.payload.cpu_percent || prev.cpuUsageTotal,
@@ -74,6 +83,7 @@ export default function App() {
     } else if (msg.type === 'stt' && msg.payload) {
       const text = typeof msg.payload === 'string' ? msg.payload : msg.payload.text;
       if (text) {
+        setOrbState('listening');
         setSubtitle({ text: `Boss: "${text}"`, type: 'stt', timestamp: timeStr });
         setGlobalEvents((prev) => [
           ...prev,
@@ -84,6 +94,7 @@ export default function App() {
       const text = typeof msg.payload === 'string' ? msg.payload : msg.payload.text;
       const agentName = (typeof msg.payload === 'object' && msg.payload.agentName) ? msg.payload.agentName : 'JARVIS';
       if (text) {
+        setOrbState('composing');
         setSubtitle({ text: `${agentName}: "${text}"`, type: 'tts', timestamp: timeStr });
         setGlobalEvents((prev) => [
           ...prev,
@@ -407,6 +418,16 @@ export default function App() {
 
   return (
     <div className="flex flex-col h-screen w-screen bg-[#050505] grid-bg text-[#d1d1d1] font-mono overflow-hidden select-none">
+      {/* Floating Top-Center Voice Orb & Live Transcript */}
+      <TopVoiceOrb
+        state={orbState}
+        transcript={subtitle}
+        onInterrupt={() => {
+          setOrbState('breathing');
+          sendDirective('stop');
+        }}
+      />
+
       {/* Top OS Header */}
       <Header
         onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
