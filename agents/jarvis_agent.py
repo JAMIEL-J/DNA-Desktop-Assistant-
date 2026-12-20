@@ -10,7 +10,7 @@ logger = logging.getLogger('dna.agent.jarvis')
 class JarvisAgent(AgentBase):
     """JARVIS — Conversational & Persona Agent.
     
-    Model Assignment: Nemotron 3 Ultra (primary) / Gemini / Ollama cascade.
+    Model Assignment: Gemma 4 31B (primary) / Gemma 4 26B (secondary) / Ollama fallback.
     Responsibilities: Conversational Q&A, multi-turn follow-ups, voice summaries.
     """
     def __init__(self, blackboard: Blackboard):
