@@ -67,7 +67,7 @@ def _default_interrupt() -> None:
 
 def _map_orb_state(raw_state: str, is_speaking: bool) -> str:
     s = (raw_state or "").strip().lower()
-    if s in ("working", "searching", "solving", "listening", "connecting", "weaving", "composing", "breathing", "shaping"):
+    if s in ("working", "searching", "solving", "thinking", "planning", "listening", "connecting", "weaving", "composing", "breathing", "shaping"):
         return s
     if s == "processing":
         return "working"
@@ -143,7 +143,7 @@ def run_orb_overlay(on_interrupt: Optional[Callable[[], None]] = None) -> bool:
                 text = override
             elif orb_state == "listening":
                 text = str(snap.get("last_command") or "").strip()
-            elif orb_state in ("composing", "working", "searching", "solving"):
+            elif orb_state in ("composing", "working", "searching", "solving", "thinking", "planning", "shaping"):
                 text = str(snap.get("last_result") or snap.get("last_command") or "").strip()
             else:
                 text = ""
