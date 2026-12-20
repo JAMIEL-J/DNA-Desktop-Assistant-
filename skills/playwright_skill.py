@@ -85,8 +85,8 @@ def _call(tool: str, args: dict) -> str:
         res = client.call_tool(tool, args)
         text = _format_content(res)
         # Cap spoken snapshots so TTS/UI stays readable.
-        if len(text) > 1500:
-            text = text[:1500] + "\n... (snapshot truncated, boss.)"
+        if len(text) > 10000:
+            text = text[:10000] + "\n... (snapshot truncated, boss.)"
         return text
     except Exception as e:
         logger.error("playwright %s failed: %s", tool, e)
