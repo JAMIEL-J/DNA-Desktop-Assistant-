@@ -308,35 +308,38 @@ def _call_llm(command: str, tool_names: list[str]) -> dict[str, Any]:
 
 
 
-def _try_nim_tool_decision(command: str, tool_names: list[str]) -> dict | None:
-    """NEXUS fast path: Nemotron Lightning first, Glimmer second.
+def _try_gemma_tool_decision(command: str, tool_names: list[str]) -> dict | None:
+    """Main agent tool decision using Gemma 4 31B first, then Gemma 4 26B.
 
-    Returns a validated tool decision dict, or None on any failure so the
-    caller falls through to the existing Google→Ollama chain. Only real,
-    available tools are accepted (clarify/unknown defer to the main chain).
+    Kept compact to stay well inside the 16K TPM free-tier budget.
     """
-    try:
-        from config import AGENT_MODELS
-        from pipeline.nim_client import call_nim
-    except Exception as e:
-        logger.debug('NIM unavailable: %s', e)
+    if not GOOGLE_API_KEY:
         return None
-    for slot in ('nexus', 'nim_fallback'):
-        spec = (AGENT_MODELS or {}).get(slot)
-        if not spec:
-            continue
+    try:
+        from config import GEMMA_PRIMARY_MODEL, GEMMA_SECONDARY_MODEL
+        client = _get_google_client()
+    except Exception as e:
+        logger.debug('Google client unavailable for Gemma: %s', e)
+        return None
+    for model_name in (GEMMA_PRIMARY_MODEL, GEMMA_SECONDARY_MODEL):
         try:
-            content = call_nim(spec['model'], [
-                {"role": "system", "content": _build_system_prompt(tool_names)},
-                {"role": "user", "content": command},
-            ], temperature=0.0, max_tokens=1024)
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=[command],
+                config={
+                    'system_instruction': _build_system_prompt(tool_names),
+                    'temperature': 0.0,
+                    'max_output_tokens': 512,
+                },
+            )
+            content = (getattr(resp, 'text', '') or '').strip()
             decision = _parse_llm_json(content)
             tool = str((decision or {}).get('tool', '')).strip()
             if tool and tool in tool_names:
-                logger.info('NIM %s selected tool: %s', spec['model'], tool)
+                logger.info('Gemma %s selected tool: %s', model_name, tool)
                 return decision
         except Exception as e:
-            logger.warning('NIM %s failed, cascading: %s', spec.get('model'), e)
+            logger.warning('Gemma %s failed, cascading: %s', model_name, e)
             continue
     return None
 
@@ -347,7 +350,7 @@ def handle_complex_command(command: str, tool_map: dict[str, Any], agent: str | 
         tool_names = list(tool_map.keys())
         decision = None
         if agent == 'nexus':
-            decision = _try_nim_tool_decision(command, tool_names)
+            decision = _try_gemma_tool_decision(command, tool_names)
         if decision is None:
             decision = _call_llm(command, tool_names)
 
