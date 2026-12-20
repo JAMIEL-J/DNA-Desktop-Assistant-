@@ -424,7 +424,7 @@ export default function App() {
         transcript={subtitle}
         onInterrupt={() => {
           setOrbState('breathing');
-          sendDirective('stop');
+          sendDirective('NEXUS', 'stop');
         }}
       />
 
