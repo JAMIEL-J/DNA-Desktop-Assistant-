@@ -83,7 +83,11 @@ OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', '')
 OPENROUTER_FALLBACK_MODEL = os.getenv('OPENROUTER_FALLBACK_MODEL', 'google/gemma-4-26b-a4b-it:free')
 APIFY_DAILY_LIMIT = int(os.getenv('APIFY_DAILY_LIMIT', '50'))
 COMPOSIO_DAILY_LIMIT = int(os.getenv('COMPOSIO_DAILY_LIMIT', '20'))
-CLOUD_LLM_MODEL = os.getenv('CLOUD_LLM_MODEL', 'gemini-3.5-flash-lite')
+# Main agent models (Google AI Studio / Gemini API, 16K TPM budget)
+GEMMA_PRIMARY_MODEL = os.getenv('GEMMA_PRIMARY_MODEL', 'gemma-4-31b-it')
+GEMMA_SECONDARY_MODEL = os.getenv('GEMMA_SECONDARY_MODEL', 'gemma-4-26b-a4b-it')
+CLOUD_LLM_MODEL = os.getenv('CLOUD_LLM_MODEL', GEMMA_PRIMARY_MODEL)
+GEMMA_TPM_LIMIT = int(os.getenv('GEMMA_TPM_LIMIT', '16000'))
 OLLAMA_MODEL = os.getenv('OLLAMA_MODEL', 'gemma4:e2b')
 OLLAMA_VISION_MODEL = os.getenv('OLLAMA_VISION_MODEL', 'moondream')
 OLLAMA_URL = os.getenv('OLLAMA_URL', 'http://localhost:11434/api/chat')
@@ -93,25 +97,11 @@ OLLAMA_CTX_THINKING = int(os.getenv('OLLAMA_CTX_THINKING', '2048'))
 OLLAMA_TEMPERATURE = float(os.getenv('OLLAMA_TEMPERATURE', '0.2'))
 OLLAMA_KEEP_ALIVE = os.getenv('OLLAMA_KEEP_ALIVE', '1m')
 
-# NVIDIA NIM (free prototyping tier, OpenAI-compatible).
-# Two keys rotate against the shared ~40 RPM account throttle.
-NVIDIA_API_KEYS = [k for k in (
-    os.getenv('NVIDIA_API_KEY_1', ''),
-    os.getenv('NVIDIA_API_KEY_2', ''),
-    os.getenv('NVIDIA_API_KEY', ''),
-) if k]
-NIM_URL = os.getenv('NIM_URL', 'https://integrate.api.nvidia.com/v1/chat/completions')
-NIM_TIMEOUT = float(os.getenv('NIM_TIMEOUT', '30'))
-NIM_MODEL_LIGHTNING = os.getenv('NIM_MODEL_LIGHTNING', 'nvidia/nemotron-3.5-lightning-30b-a3b')
-NIM_MODEL_ULTRA = os.getenv('NIM_MODEL_ULTRA', 'nvidia/nemotron-3-ultra-550b-a55b')
-NIM_MODEL_GLIMMER = os.getenv('NIM_MODEL_GLIMMER', 'meta/muse-glimmer-30b')
-
-# Per-agent model assignment (locked 2026-09-04; DeepSeek cut, user call).
-# TITAN/VANGUARD intentionally absent: deterministic, no model.
+# Main agent model assignment (Gemma 4 31B primary, 26B secondary fallback).
 AGENT_MODELS = {
-    'nexus': {'provider': 'nim', 'model': NIM_MODEL_LIGHTNING, 'thinking': False},
-    'jarvis': {'provider': 'nim', 'model': NIM_MODEL_ULTRA, 'thinking': True},
-    'nim_fallback': {'provider': 'nim', 'model': NIM_MODEL_GLIMMER, 'thinking': True},
+    'nexus': {'provider': 'google', 'model': GEMMA_PRIMARY_MODEL, 'thinking': False},
+    'jarvis': {'provider': 'google', 'model': GEMMA_PRIMARY_MODEL, 'thinking': False},
+    'fallback': {'provider': 'google', 'model': GEMMA_SECONDARY_MODEL, 'thinking': False},
 }
 
 # Career-Ops Settings
