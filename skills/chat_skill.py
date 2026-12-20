@@ -51,13 +51,33 @@ SYSTEM_PROMPT = (
 
 
 def _get_history() -> list[dict]:
-    """Return conversation history, clearing if stale."""
+    """Return conversation history, rolling up idle sessions into episodic memory."""
     global _last_interaction, _session_timestamp
     with _history_lock:
+        if not _history:
+            try:
+                from core.memory_engine import load_working_turns
+                for turn in load_working_turns(limit=20):
+                    _history.append({'role': turn['role'], 'content': turn['content']})
+            except Exception:
+                pass
         if _last_interaction > 0 and (time.time() - _last_interaction) > _CONTEXT_TIMEOUT:
+            stale_turns = list(_history)
             _history.clear()
             _session_timestamp = None
-            logger.info('Conversation history auto-cleared (idle timeout)')
+            _last_interaction = 0.0
+            if stale_turns:
+                try:
+                    from core.memory_engine import rollup_idle_session, clear_working_turns
+                    threading.Thread(
+                        target=rollup_idle_session,
+                        args=(stale_turns,),
+                        daemon=True,
+                    ).start()
+                    clear_working_turns()
+                except Exception as e:
+                    logger.debug('Idle session rollup skipped: %s', e)
+            logger.info('Conversation history rolled up into episodic memory (idle timeout)')
         return list(_history)
 
 
@@ -68,6 +88,11 @@ def _add_to_history(role: str, content: str) -> None:
         if not _history:
             _session_timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         _history.append({'role': role, 'content': content})
+        try:
+            from core.memory_engine import save_working_turn
+            save_working_turn(role, content)
+        except Exception:
+            pass
         _last_interaction = time.time()
 
 
