@@ -190,7 +190,15 @@ class SubagentRunner:
             '2) {"action": "done", "summary": "<concise 1-3 sentence result for the user>"}\n'
             "Keep the final summary brief and direct—no markdown."
         )
+        try:
+            from core.reflection import format_learning_hints
+            hints = format_learning_hints(task.goal)
+            if hints:
+                system_prompt += "\n\n" + hints
+        except Exception:
+            pass
         history: list[dict[str, str]] = [{"role": "user", "content": f"Goal: {task.goal}"}]
+        executed_steps: list[dict[str, Any]] = []
 
         try:
             _push_orb_state("planning", "Agent planning...")
@@ -223,6 +231,7 @@ class SubagentRunner:
                     _push_orb_state(orb_st, orb_lbl)
                     logger.info("[subagent:%s] step %d -> %s(%s)", task.task_id, step, tool_name, list(args.keys()))
                     tool_output = self._execute_tool(tool_name, args, tool_map)
+                    executed_steps.append({"tool": tool_name, "args": args, "output": tool_output[:300]})
                     history.append({"role": "assistant", "content": raw})
                     history.append({
                         "role": "user",
@@ -242,6 +251,16 @@ class SubagentRunner:
             task.result = _compact_summary(f"Sub-agent failed: {e}")
         finally:
             task.finished_at = time.time()
+            if executed_steps and task.status in ("completed", "error"):
+                try:
+                    from core.reflection import reflect_on_task
+                    threading.Thread(
+                        target=reflect_on_task,
+                        args=(task.goal, executed_steps, task.status, task.result),
+                        daemon=True,
+                    ).start()
+                except Exception as refl_err:
+                    logger.debug("reflection trigger skipped: %s", refl_err)
             if on_complete:
                 try:
                     on_complete(task)
