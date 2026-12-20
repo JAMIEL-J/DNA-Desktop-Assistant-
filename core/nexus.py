@@ -1,7 +1,6 @@
 # core/nexus.py
 import json
 import logging
-import threading
 import time
 import uuid
 from datetime import datetime
@@ -11,6 +10,7 @@ from config import GEMMA_PRIMARY_MODEL, SUBAGENT_MODEL
 from core.agent_base import AgentBase, AgentState
 from core.blackboard import Blackboard, BlackboardMessage
 from core.skill_registry import get_tool_map
+from core.subagent_runner import SubagentRunner, SubagentTask
 from pipeline.llm_agent import handle_complex_command
 
 logger = logging.getLogger('dna.nexus')
@@ -19,9 +19,9 @@ logger = logging.getLogger('dna.nexus')
 class NexusOrchestrator(AgentBase):
     """Single main orchestrator (Gemma 4 31B/26B) with dynamic sub-agent spawning.
 
-    Replaces the previous 7 hardcoded specialist agents. Heavy multi-step work
-    is dispatched to isolated sub-agent tasks configured with SUBAGENT_MODEL
-    (gemini-3.5-flash-lite, 250K TPM / 500 RPD) and tracked for cancellation.
+    - Main orchestrator handles lightweight intent routing and brief replies (16K TPM).
+    - Multi-step/heavy work is dispatched to SubagentRunner using SUBAGENT_MODEL
+      (gemini-3.5-flash-lite, 250K TPM / 500 RPD) and returns compact summaries.
     """
 
     def __init__(self, blackboard: Optional[Blackboard] = None):
@@ -30,12 +30,10 @@ class NexusOrchestrator(AgentBase):
             blackboard = get_global_blackboard()
         super().__init__("NEXUS", blackboard)
         self.state = AgentState.READY
-        self._active_tasks: dict[str, threading.Event] = {}
-        self._tasks_lock = threading.Lock()
+        self.subagents = SubagentRunner()
 
     def diagnose(self) -> dict:
-        with self._tasks_lock:
-            running = list(self._active_tasks.keys())
+        running = [t["task_id"] for t in self.subagents.list_active()]
         return {
             "status": "ready",
             "detail": (
@@ -45,44 +43,68 @@ class NexusOrchestrator(AgentBase):
             "active_subagents": running,
         }
 
-    def cancel_task(self, task_id: str = "all") -> dict[str, Any]:
-        """Signal one or all active sub-agent tasks to stop."""
-        stopped = []
-        with self._tasks_lock:
-            targets = (
-                list(self._active_tasks.items())
-                if task_id == "all"
-                else ([(task_id, self._active_tasks[task_id])] if task_id in self._active_tasks else [])
+    def spawn_subagent(
+        self,
+        role: str,
+        goal: str,
+        task_id: Optional[str] = None,
+    ) -> SubagentTask:
+        """Spawn a background Gemini 3.5 Flash Lite sub-agent with the full tool map."""
+        tool_map = get_tool_map()
+
+        def _on_done(task: SubagentTask) -> None:
+            status = "success" if task.status == "completed" else (
+                "cancelled" if task.status == "cancelled" else "error"
             )
-            for tid, cancel_event in targets:
-                cancel_event.set()
-                stopped.append(tid)
-        return {"stopped": stopped, "count": len(stopped)}
+            msg = BlackboardMessage(
+                agent_id=f"SUBAGENT:{task.role}",
+                action="subagent_complete",
+                payload={"role": task.role, "result": task.result, "status": task.status},
+                status=status,
+                task_id=task.task_id,
+            )
+            self.blackboard.post(msg)
+            try:
+                from ui.window import broadcast_agent_log
+                broadcast_agent_log(task.role.upper(), task.result, status)
+            except Exception:
+                pass
+
+        return self.subagents.spawn(
+            role=role,
+            goal=goal,
+            tool_map=tool_map,
+            task_id=task_id,
+            on_complete=_on_done,
+        )
+
+    def cancel_task(self, task_id: str = "all") -> dict[str, Any]:
+        """Signal one or all active sub-agent tasks to stop immediately."""
+        return self.subagents.cancel(task_id)
 
     def execute(self, task: str, context: dict | None = None) -> BlackboardMessage:
         self.transition(AgentState.BUSY)
         task_id = (context or {}).get("task_id") or f"task_{uuid.uuid4().hex[:8]}"
         start_time = time.perf_counter()
-        cancel_event = threading.Event()
-
-        with self._tasks_lock:
-            self._active_tasks[task_id] = cancel_event
 
         try:
             task_lower = (task or "").strip().lower()
 
             if any(p in task_lower for p in ("status of all agents", "agent status", "swarm status")):
-                diag = self.diagnose()
-                result = diag["detail"]
+                result = self.diagnose()["detail"]
             elif task_lower in ("stop", "cancel", "stop task", "cancel task", "abort"):
                 info = self.cancel_task("all")
                 result = "Stopped." if info["count"] else "Nothing running."
             else:
-                tool_map = get_tool_map()
+                tool_map = dict(get_tool_map())
+                # Expose dynamic sub-agent spawn & stop tools to the main Gemma 4 agent
+                tool_map["spawn_subagent"] = lambda role="worker", goal=task: (
+                    f"Started {self.spawn_subagent(role=role, goal=goal).task_id}."
+                )
+                tool_map["stop_task"] = lambda target="all": (
+                    "Stopped." if self.cancel_task(target)["count"] else "Nothing running."
+                )
                 result = handle_complex_command(task, tool_map, agent="nexus")
-
-            if cancel_event.is_set():
-                result = "Stopped."
 
             try:
                 from core.session import update as session_update
@@ -153,7 +175,3 @@ class NexusOrchestrator(AgentBase):
 
             self.transition(AgentState.READY)
             return msg
-
-        finally:
-            with self._tasks_lock:
-                self._active_tasks.pop(task_id, None)
