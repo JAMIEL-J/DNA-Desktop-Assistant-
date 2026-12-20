@@ -60,7 +60,7 @@ class CipherAgent(AgentBase):
             return msg
 
         except Exception as e:
-            logger.warning("[%s] NVIDIA execution failed/rate-limited: %s. Attempting OpenRouter Gemma 4 fallback.", self.agent_id, e)
+            logger.warning("[%s] Primary execution failed/rate-limited: %s. Attempting OpenRouter Gemma 4 fallback.", self.agent_id, e)
             try:
                 from pipeline.openrouter_client import call_openrouter_fallback
                 fallback_resp = call_openrouter_fallback(
