@@ -37,6 +37,7 @@ _JSON_URL = f'{_HF_BASE}/{_LANG_SHORT}/{_LANG_CODE}/{_SPEAKER}/{_QUALITY}/{PIPER
 _synthesizer = None
 _synth_lock = threading.Lock()
 _tts_lock = threading.Event()
+_stop_event = threading.Event()
 
 
 def _clear_tts_lock_after_playback() -> None:
@@ -182,6 +183,7 @@ def speak(text: str) -> str:
         if not cleaned_text or not cleaned_text.strip():
             return 'Nothing to say after cleaning.'
 
+        _stop_event.clear()
         _tts_lock.set()
         session_update('is_speaking', True)
         voice = _get_synthesizer()
@@ -197,6 +199,9 @@ def speak(text: str) -> str:
         # Stream chunks directly to audio stream at 1.22x pacing
         with sd.OutputStream(samplerate=playback_rate, channels=1, dtype='int16') as stream:
             for chunk in voice.synthesize(cleaned_text):
+                if _stop_event.is_set():
+                    logger.info('TTS interrupted mid-utterance.')
+                    break
                 audio_int16 = np.frombuffer(chunk.audio_int16_bytes, dtype=np.int16)
                 stream.write(audio_int16)
 
@@ -222,6 +227,17 @@ def speak_async(text: str) -> str:
 
     threading.Thread(target=_async_worker, daemon=True).start()
     return f'Speaking: {text}'
+
+
+def stop_speaking() -> None:
+    """Interrupt current Piper TTS playback immediately (barge-in support)."""
+    _stop_event.set()
+    try:
+        sd.stop()
+    except Exception:
+        pass
+    _tts_lock.clear()
+    session_update('is_speaking', False)
 
 
 def is_speaking() -> bool:
