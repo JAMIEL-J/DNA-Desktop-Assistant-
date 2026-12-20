@@ -1,7 +1,7 @@
 # pipeline/openrouter_client.py
 # ──────────────────────────────────────────────────────────────────────
 # OpenRouter Fallback Client — Single model fallback (google/gemma-4-26b-a4b-it:free)
-# Triggered when primary NVIDIA NIM API endpoints rate-limit (HTTP 429)
+# Triggered when primary Gemma 4 / Google API endpoints rate-limit (HTTP 429)
 # ──────────────────────────────────────────────────────────────────────
 
 import json
