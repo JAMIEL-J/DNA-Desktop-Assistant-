@@ -98,8 +98,20 @@ def run_orb_overlay(on_interrupt: Optional[Callable[[], None]] = None) -> bool:
                 Qt.WindowType.FramelessWindowHint
                 | Qt.WindowType.WindowStaysOnTopHint
                 | Qt.WindowType.Tool
+                | Qt.WindowType.NoDropShadowWindowHint
             )
             self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            if __import__("sys").platform == "win32":
+                try:
+                    import ctypes
+                    hwnd = int(self.winId())
+                    dwmapi = ctypes.windll.dwmapi
+                    # 33 = DWMWA_WINDOW_CORNER_PREFERENCE (1 = DWMWCP_DONOTROUND)
+                    dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(ctypes.c_int(1)), 4)
+                    # 34 = DWMWA_BORDER_COLOR (0xFFFFFFFE = DWMWA_COLOR_NONE)
+                    dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(ctypes.c_uint(0xFFFFFFFE)), 4)
+                except Exception:
+                    pass
 
             self._drag_origin: Optional[QPoint] = None
             self._press_pos: Optional[QPoint] = None
@@ -121,6 +133,22 @@ def run_orb_overlay(on_interrupt: Optional[Callable[[], None]] = None) -> bool:
             self._timer = QTimer(self)
             self._timer.timeout.connect(self._tick)
             self._timer.start(80)
+
+        def showEvent(self, event) -> None:
+            super().showEvent(event)
+            if __import__("sys").platform == "win32":
+                try:
+                    import ctypes
+                    hwnd = int(self.winId())
+                    dwmapi = ctypes.windll.dwmapi
+                    # 2 = DWMWA_NCRENDERING_POLICY (1 = DWMNCRP_DISABLED)
+                    dwmapi.DwmSetWindowAttribute(hwnd, 2, ctypes.byref(ctypes.c_int(1)), 4)
+                    # 33 = DWMWA_WINDOW_CORNER_PREFERENCE (1 = DWMWCP_DONOTROUND)
+                    dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(ctypes.c_int(1)), 4)
+                    # 34 = DWMWA_BORDER_COLOR (0xFFFFFFFE = DWMWA_COLOR_NONE)
+                    dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(ctypes.c_uint(0xFFFFFFFE)), 4)
+                except Exception:
+                    pass
 
         def _center_top(self) -> None:
             screen = QApplication.primaryScreen()
@@ -151,7 +179,7 @@ def run_orb_overlay(on_interrupt: Optional[Callable[[], None]] = None) -> bool:
             if len(text) > 72:
                 text = text[:69].rstrip() + "..."
 
-            target_w = self.EXPANDED_W if (text and orb_state != "breathing") else self.COMPACT_W
+            target_w = self.EXPANDED_W if orb_state != "breathing" else self.COMPACT_W
             if target_w != self.width():
                 cx = self.x() + self.width() // 2
                 self.resize(target_w, self.HEIGHT)
