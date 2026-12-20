@@ -243,26 +243,9 @@ def chat(question: str = '') -> str:
         history = _get_history()
         _add_to_history('user', question)
 
-        # NIM Ultra first (JARVIS assignment), then existing chain.
-        # Any NIM failure falls straight through — never blocks the answer.
+        # Cloud-first (Gemma 4 31B -> 26B via Google API), local fallback
         answer = ""
-        try:
-            from config import AGENT_MODELS
-            from pipeline.nim_client import call_nim
-            spec = (AGENT_MODELS or {}).get('jarvis')
-            if spec:
-                messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-                if memory_context:
-                    messages.append({"role": "system", "content": f"Context:\n{memory_context}"})
-                messages.extend(history[-6:])
-                messages.append({"role": "user", "content": question})
-                answer = call_nim(spec['model'], messages, temperature=0.7,
-                                  max_tokens=512, timeout=30)
-        except Exception as e:
-            logger.warning('NIM chat failed, cascading: %s', e)
-            answer = ""
 
-        # Cloud-first, local fallback
         if not answer and GOOGLE_API_KEY:
             try:
                 answer = _call_google_chat(question, history, memory_context)
