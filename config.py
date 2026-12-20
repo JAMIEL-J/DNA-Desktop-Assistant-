@@ -83,11 +83,16 @@ OPENROUTER_API_KEY = os.getenv('OPENROUTER_API_KEY', '')
 OPENROUTER_FALLBACK_MODEL = os.getenv('OPENROUTER_FALLBACK_MODEL', 'google/gemma-4-26b-a4b-it:free')
 APIFY_DAILY_LIMIT = int(os.getenv('APIFY_DAILY_LIMIT', '50'))
 COMPOSIO_DAILY_LIMIT = int(os.getenv('COMPOSIO_DAILY_LIMIT', '20'))
-# Main agent models (Google AI Studio / Gemini API, 16K TPM budget)
+# Main orchestrator models (Google AI Studio / Gemini API, 16K TPM budget)
 GEMMA_PRIMARY_MODEL = os.getenv('GEMMA_PRIMARY_MODEL', 'gemma-4-31b-it')
 GEMMA_SECONDARY_MODEL = os.getenv('GEMMA_SECONDARY_MODEL', 'gemma-4-26b-a4b-it')
 CLOUD_LLM_MODEL = os.getenv('CLOUD_LLM_MODEL', GEMMA_PRIMARY_MODEL)
 GEMMA_TPM_LIMIT = int(os.getenv('GEMMA_TPM_LIMIT', '16000'))
+
+# Dynamic sub-agent model (heavy tool/web/file work, 250K TPM / 500 RPD)
+SUBAGENT_MODEL = os.getenv('SUBAGENT_MODEL', 'gemini-3.5-flash-lite')
+SUBAGENT_TPM_LIMIT = int(os.getenv('SUBAGENT_TPM_LIMIT', '250000'))
+SUBAGENT_RPD_LIMIT = int(os.getenv('SUBAGENT_RPD_LIMIT', '500'))
 OLLAMA_MODEL = os.getenv('OLLAMA_MODEL', 'gemma4:e2b')
 OLLAMA_VISION_MODEL = os.getenv('OLLAMA_VISION_MODEL', 'moondream')
 OLLAMA_URL = os.getenv('OLLAMA_URL', 'http://localhost:11434/api/chat')
@@ -97,11 +102,13 @@ OLLAMA_CTX_THINKING = int(os.getenv('OLLAMA_CTX_THINKING', '2048'))
 OLLAMA_TEMPERATURE = float(os.getenv('OLLAMA_TEMPERATURE', '0.2'))
 OLLAMA_KEEP_ALIVE = os.getenv('OLLAMA_KEEP_ALIVE', '1m')
 
-# Main agent model assignment (Gemma 4 31B primary, 26B secondary fallback).
+# Two-tier model assignment:
+# - Main orchestrator ('nexus'): Gemma 4 31B -> 26B (16K TPM, lightweight routing & speech)
+# - Dynamic sub-agents ('subagent'): Gemini 3.5 Flash Lite (250K TPM / 500 RPD, heavy tool work)
 AGENT_MODELS = {
     'nexus': {'provider': 'google', 'model': GEMMA_PRIMARY_MODEL, 'thinking': False},
-    'jarvis': {'provider': 'google', 'model': GEMMA_PRIMARY_MODEL, 'thinking': False},
     'fallback': {'provider': 'google', 'model': GEMMA_SECONDARY_MODEL, 'thinking': False},
+    'subagent': {'provider': 'google', 'model': SUBAGENT_MODEL, 'thinking': False},
 }
 
 # Career-Ops Settings
