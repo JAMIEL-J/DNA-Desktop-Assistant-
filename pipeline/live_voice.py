@@ -105,11 +105,24 @@ class LiveVoiceAssistant:
         self._tool_map = {fn.__name__: fn for fn in tools}
         return tools
 
+    def refresh_ambient_context(self) -> str:
+        """Return compact ambient context (<=250 tokens) for Gemini Live."""
+        try:
+            from core.context_packer import pack_context
+            return pack_context(query="", mode="live")["text"]
+        except Exception as e:
+            logger.debug("Live ambient context unavailable: %s", e)
+            return ""
+
     def _build_config(self):
         from google.genai import types
+        ambient = self.refresh_ambient_context()
+        instruction = (
+            f"{SYSTEM_INSTRUCTION}\n\n{ambient}" if ambient else SYSTEM_INSTRUCTION
+        )
         return types.LiveConnectConfig(
             response_modalities=["TEXT"],
-            system_instruction=SYSTEM_INSTRUCTION,
+            system_instruction=instruction,
             tools=self._build_tools(),
         )
 
