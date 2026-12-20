@@ -116,9 +116,16 @@ def get_ambient_context() -> str:
 
 
 def _collect_memory(query: str, max_tokens: int) -> str:
-    """Select keyword-relevant lines from persistent_memory.md (recency tiebreak)."""
+    """Retrieve ranked memories via SQLite FTS5 memory_engine, falling back to markdown."""
     if max_tokens <= 0:
         return ""
+    try:
+        from core.memory_engine import recall
+        recalled = recall(query=query, token_budget=max_tokens)
+        if recalled:
+            return recalled
+    except Exception as e:
+        logger.debug("memory_engine.recall unavailable (%s); using markdown fallback.", e)
     memory_file = Path("data/memory/corpus/persistent_memory.md")
     if not memory_file.exists():
         return ""
