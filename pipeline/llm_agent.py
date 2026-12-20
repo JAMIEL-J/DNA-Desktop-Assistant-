@@ -92,7 +92,7 @@ def _parse_llm_json(raw: str) -> dict[str, Any]:
     return {'tool': 'unknown', 'args': {}}
 
 
-def _build_system_prompt(tool_names: list[str]) -> str:
+def _build_system_prompt(tool_names: list[str], query: str = '') -> str:
     """Build strict JSON prompt for single-tool or small plan outputs.
 
     The safety layer adds explicit instructions to NEVER attempt
@@ -138,67 +138,14 @@ def _build_system_prompt(tool_names: list[str]) -> str:
         '\n'
     )
 
-    prefs = get_preferences()
-    if prefs:
-        prefs_str = "\n".join([f"- {k}: {v}" for k, v in prefs.items()])
-        base_prompt += f'USER PREFERENCES:\n{prefs_str}\n\n'
-
-    # Inject persistent brain memory (Obsidian/CLAUDE.md style)
+    # Inject token-budgeted context (protects Gemma 4 16K TPM limit)
     try:
-        from pathlib import Path
-        memory_file = Path("data/memory/corpus/persistent_memory.md")
-        if memory_file.exists():
-            mem_content = memory_file.read_text(encoding="utf-8").strip()
-            if mem_content:
-                base_prompt += f'PERSISTENT BRAIN MEMORY (OBSIDIAN):\n{mem_content}\n\n'
+        from core.context_packer import pack_context
+        packed = pack_context(query=query, mode='main')
+        if packed['text']:
+            base_prompt += packed['text'] + '\n\n'
     except Exception as e:
-        logger.debug("Failed to inject persistent memory to system prompt: %s", e)
-
-    # Inject conversation history for follow-up context
-    try:
-        from skills.chat_skill import get_history_context
-        history = get_history_context(limit=4)
-        if history:
-            base_prompt += f'RECENT CONVERSATION:\n{history}\n\n'
-    except Exception:
-        pass
-
-    # Inject active window context for situational awareness
-    try:
-        from core.window_monitor import get_current_context
-        context = get_current_context()
-        if context:
-            base_prompt += f'CURRENT CONTEXT: {context}\n\n'
-    except Exception:
-        pass
-
-    # Inject active data file context for data analysis follow-ups
-    try:
-        from core.session import get as session_get
-        active_file = session_get('active_file')
-        if active_file:
-            base_prompt += (
-                f'ACTIVE DATA FILE IN SESSION: {active_file}\n'
-                f'The user is currently analyzing this dataset. '
-                f'If the user asks a data-related follow-up question '
-                f'(e.g., about rows, columns, values, averages, counts, etc.), '
-                f'use {{"tool":"analyze_data","args":{{"path":"{active_file}","question":"the user question"}}}}.\n\n'
-            )
-    except Exception:
-        pass
-
-    # Inject active project context (instructions + memory notes)
-    try:
-        from core.projects import get_active_project, read_context_section
-        active_project = get_active_project()
-        if active_project:
-            section = read_context_section(active_project)
-            if section:
-                base_prompt += f'ACTIVE PROJECT [{active_project}]:\n{section}\n\n'
-            else:
-                base_prompt += f'ACTIVE PROJECT [{active_project}]: no notes yet.\n\n'
-    except Exception:
-        pass
+        logger.debug("context_packer failed, falling back to minimal prompt: %s", e)
 
     base_prompt += f'Available tools: {tools}.'
     return base_prompt
@@ -208,7 +155,7 @@ def _call_ollama(command: str, tool_names: list[str]) -> dict[str, Any]:
     """Call Ollama and return the parsed JSON decision."""
     thinking = needs_thinking(command)
     messages = [
-        {'role': 'system', 'content': _build_system_prompt(tool_names)},
+        {'role': 'system', 'content': _build_system_prompt(tool_names, query=command)},
         {'role': 'user', 'content': command},
     ]
 
@@ -253,7 +200,7 @@ def _call_google(command: str, tool_names: list[str]) -> dict[str, Any]:
     from google.genai.errors import ServerError
 
     client = _get_google_client()
-    system_instruction = _build_system_prompt(tool_names)
+    system_instruction = _build_system_prompt(tool_names, query=command)
 
     @tenacity.retry(
         retry=tenacity.retry_if_exception_type(ServerError),
@@ -327,7 +274,7 @@ def _try_gemma_tool_decision(command: str, tool_names: list[str]) -> dict | None
                 model=model_name,
                 contents=[command],
                 config={
-                    'system_instruction': _build_system_prompt(tool_names),
+                    'system_instruction': _build_system_prompt(tool_names, query=command),
                     'temperature': 0.0,
                     'max_output_tokens': 512,
                 },
