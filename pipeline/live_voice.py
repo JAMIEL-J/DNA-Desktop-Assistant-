@@ -4,9 +4,10 @@
 Design:
 - Streams microphone audio (16 kHz mono int16 PCM) to Gemini Live API.
 - Requests TEXT modality only to save TPM and keep local Piper TTS voice.
+- Updates core.session (assistant_state, last_command, last_result) so the
+  floating orb overlay reflects live voice state & transcripts.
+- Dispatches response.tool_call and sends results via session.send_tool_response.
 - Calls stop_speaking() instantly on barge-in (server_content.interrupted).
-- Connects directly to NexusOrchestrator for dynamic sub-agent spawning
-  (gemini-3.5-flash-lite) and immediate mid-task cancellation (stop_task).
 """
 
 from __future__ import annotations
@@ -18,10 +19,11 @@ import queue
 import threading
 import urllib.parse
 import webbrowser
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from config import GOOGLE_API_KEY
 from core.nexus import NexusOrchestrator
+from core.session import update as session_update
 from pipeline.tts import speak_async, stop_speaking
 
 logger = logging.getLogger("dna.live_voice")
@@ -39,8 +41,8 @@ SYSTEM_INSTRUCTION = (
     "'Yeah, I\'m listening.', 'On it.'). Vary phrasing naturally.\n"
     "- Never read out long summaries, URLs, code, or raw lists unless asked for details.\n"
     "- For YouTube, Google Maps, or Google searches, call open_service.\n"
-    "- For complex multi-step tasks (Gmail, GitHub, files, web forms, coding plans), "
-    "call spawn_subagent so work runs in the background without blocking voice.\n"
+    "- For complex multi-step tasks (Gmail, GitHub, files, web forms, desktop apps, "
+    "coding plans), call spawn_subagent so work runs in the background without blocking voice.\n"
     "- If the user interrupts or says 'stop'/'cancel', call stop_task immediately.\n"
     "- No markdown, bullet points, or filler phrases."
 )
@@ -55,6 +57,7 @@ class LiveVoiceAssistant:
         self._audio_queue: queue.Queue[bytes] = queue.Queue(maxsize=64)
         self._stop_event = threading.Event()
         self._client = None
+        self._tool_map: dict[str, Callable[..., Any]] = {}
 
     def _get_client(self):
         if not GOOGLE_API_KEY:
@@ -75,6 +78,7 @@ class LiveVoiceAssistant:
                 "youtube": f"https://www.youtube.com/results?search_query={q}",
                 "maps": f"https://www.google.com/maps/search/{q}",
                 "google": f"https://www.google.com/search?q={q}",
+                "gmail": "https://mail.google.com",
             }
             if query.startswith(("http://", "https://")):
                 url = query
@@ -85,6 +89,8 @@ class LiveVoiceAssistant:
 
         def spawn_subagent(role: str, goal: str) -> str:
             """Spawn a background Gemini 3.5 Flash Lite sub-agent for multi-step work."""
+            session_update("assistant_state", "processing")
+            session_update("last_command", goal)
             task = orch.spawn_subagent(role=role, goal=goal)
             return f"Started {task.task_id}"
 
@@ -92,9 +98,12 @@ class LiveVoiceAssistant:
             """Stop one or all currently running background sub-agent tasks."""
             stop_speaking()
             info = orch.cancel_task(task_id)
+            session_update("assistant_state", "listening")
             return f"Stopped {info['count']}" if info["count"] else "Nothing running"
 
-        return [open_service, spawn_subagent, stop_task]
+        tools = [open_service, spawn_subagent, stop_task]
+        self._tool_map = {fn.__name__: fn for fn in tools}
+        return tools
 
     def _build_config(self):
         from google.genai import types
@@ -107,12 +116,42 @@ class LiveVoiceAssistant:
     def interrupt(self) -> None:
         """Immediately halt Piper TTS playback on user barge-in."""
         stop_speaking()
+        session_update("assistant_state", "listening")
 
     def stop(self) -> None:
         """Stop the live voice loop, cancel active audio playback, and halt sub-agents."""
         self._stop_event.set()
         stop_speaking()
         self.orchestrator.cancel_task("all")
+        session_update("assistant_state", "sleeping")
+
+    async def _handle_tool_call(self, session, tool_call) -> None:
+        from google.genai import types
+
+        if not self._tool_map:
+            self._build_tools()
+
+        function_responses = []
+        for fc in getattr(tool_call, "function_calls", []) or []:
+            name = getattr(fc, "name", "")
+            args = getattr(fc, "args", None) or {}
+            call_id = getattr(fc, "id", None)
+            fn = self._tool_map.get(name)
+            if not fn:
+                result = f"Unknown tool: {name}"
+            else:
+                try:
+                    result = await asyncio.to_thread(fn, **args)
+                except Exception as e:
+                    logger.error("Live tool '%s' failed: %s", name, e)
+                    result = f"Error: {e}"
+            logger.info("Live tool %s -> %s", name, result)
+            function_responses.append(
+                types.FunctionResponse(id=call_id, name=name, response={"result": str(result)})
+            )
+
+        if function_responses:
+            await session.send_tool_response(function_responses=function_responses)
 
     async def _send_audio_loop(self, session) -> None:
         while not self._stop_event.is_set():
@@ -129,12 +168,23 @@ class LiveVoiceAssistant:
             if self._stop_event.is_set():
                 break
 
+            tool_call = getattr(response, "tool_call", None)
+            if tool_call is not None:
+                await self._handle_tool_call(session, tool_call)
+                continue
+
             server_content = getattr(response, "server_content", None)
             if server_content is not None:
                 if getattr(server_content, "interrupted", False):
                     stop_speaking()
                     text_buffer.clear()
+                    session_update("assistant_state", "listening")
                     continue
+
+                input_tx = getattr(server_content, "input_transcription", None)
+                if input_tx and getattr(input_tx, "text", None):
+                    session_update("last_command", str(input_tx.text).strip())
+                    session_update("assistant_state", "listening")
 
                 model_turn = getattr(server_content, "model_turn", None)
                 if model_turn is not None:
@@ -148,6 +198,8 @@ class LiveVoiceAssistant:
                     text_buffer.clear()
                     if full_reply:
                         logger.info("DNA (Live): %s", full_reply)
+                        session_update("last_result", full_reply)
+                        session_update("assistant_state", "speaking")
                         speak_async(full_reply)
 
     async def run(self) -> None:
@@ -157,6 +209,7 @@ class LiveVoiceAssistant:
         client = self._get_client()
         config = self._build_config()
         self._stop_event.clear()
+        session_update("assistant_state", "listening")
 
         def _mic_callback(indata, frames, time_info, status):
             if status:

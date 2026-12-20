@@ -14,7 +14,7 @@ import time
 
 from config import (
     GOOGLE_API_KEY,
-    CLOUD_LLM_MODEL,
+    SUBAGENT_MODEL,
     OLLAMA_URL,
     OLLAMA_MODEL,
     OLLAMA_TIMEOUT,
@@ -138,7 +138,7 @@ def _summarize_with_gemini(context: str, question: str) -> str:
     )
 
     response = client.models.generate_content(
-        model=CLOUD_LLM_MODEL,
+        model=SUBAGENT_MODEL,
         contents=prompt,
     )
 
